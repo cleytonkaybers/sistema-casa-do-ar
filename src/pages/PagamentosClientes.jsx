@@ -3,7 +3,7 @@ import { useDebounce } from '@/hooks/useDebounce';
 import TipoServicoDisplay from '@/components/TipoServicoDisplay';
 import { formatTipoServicoCompact } from '@/utils';
 import { base44 } from '@/api/base44Client';
-import { listAll } from '@/lib/utils/listAll';
+import { listAll, filterAll } from '@/lib/utils/listAll';
 import { filtrarTecnicosAtivos } from '@/lib/utils/tecnicosFinanceiro';
 import { useAuth } from '@/lib/AuthContext';
 import { exportarExcel } from '@/lib/excelUtils';
@@ -1493,7 +1493,10 @@ function PagamentosClientesContent() {
 
   const { data: notificacoesDinheiro = [], refetch: refetchNotif } = useQuery({
     queryKey: ['notif-dinheiro'],
-    queryFn: () => base44.entities.Notificacao.filter({ tipo: 'pagamento_agendado', lida: false }),
+    // filterAll pagina. Sem limite vinham so 50 notificacoes nao lidas, e
+    // com milhares acumuladas os alertas de "Pagamento em Dinheiro" mais
+    // antigos simplesmente nunca apareciam na tela.
+    queryFn: () => filterAll('Notificacao', { tipo: 'pagamento_agendado', lida: false }),
   });
   const alertasDinheiro = notificacoesDinheiro.filter(n => n.titulo?.includes('Pagamento em Dinheiro') || n.titulo?.includes('💵'));
 
@@ -1606,7 +1609,9 @@ function PagamentosClientesContent() {
 
   const { data: servicosConcluidos = [] } = useQuery({
     queryKey: ['servicos-concluidos-pag'],
-    queryFn: () => base44.entities.Servico.filter({ status: 'concluido' }, '-data_conclusao'),
+    // filterAll pagina. Com .filter() direto vinham so 50 servicos — a
+    // deteccao de cobranca faltante ficava cega para o resto do historico.
+    queryFn: () => filterAll('Servico', { status: 'concluido' }, '-data_conclusao'),
   });
 
   const { data: pagamentos = [], isLoading } = useQuery({

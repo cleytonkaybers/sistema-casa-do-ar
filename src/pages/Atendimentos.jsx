@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useDebounce } from '@/hooks/useDebounce';
 import { base44 } from '@/api/base44Client';
-import { listAll } from '@/lib/utils/listAll';
+import { listAll, filterAll } from '@/lib/utils/listAll';
 import { usePermissions } from '@/components/auth/PermissionGuard';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -96,7 +96,9 @@ export default function Atendimentos() {
   // Servicos concluidos - usado para detectar orfaos sem Atendimento
   const { data: servicosConcluidos = [] } = useQuery({
     queryKey: ['servicos-concluidos-sync'],
-    queryFn: () => base44.entities.Servico.filter({ status: 'concluido' }),
+    // filterAll pagina. Com .filter() direto vinham so 50 servicos, e a
+    // deteccao de orfaos enxergava so os 50 mais recentes.
+    queryFn: () => filterAll('Servico', { status: 'concluido' }),
     enabled: isAdmin,
   });
 
