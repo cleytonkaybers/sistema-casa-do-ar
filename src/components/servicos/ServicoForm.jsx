@@ -768,7 +768,13 @@ export default function ServicoForm({ open, onClose, onSave, servico, isLoading,
                   readOnly={!isAdmin}
                   className={`${inputDark} ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`}
                 />
-                {formData.tipos_servico.length > 0 && calcularValorTotal() > 0 && (
+                {/* O detalhamento aparece SEMPRE que há tipo escolhido.
+                    Antes estava preso a `calcularValorTotal() > 0`, então no caso
+                    pior — nenhum tipo com preço na Tabela, total zero — o aviso
+                    criado justamente para isso ficava escondido: o ADM via só um
+                    campo de valor em branco, sem explicação, salvava assim, e o
+                    técnico concluía sem comissão. */}
+                {formData.tipos_servico.length > 0 && (
                   <div className="text-xs text-gray-500 space-y-0.5 mt-1">
                     {formData.tipos_servico.map((item, idx) => {
                       const valor = getValorTipo(item.tipo);
@@ -785,6 +791,17 @@ export default function ServicoForm({ open, onClose, onSave, servico, isLoading,
                     <div className="font-semibold text-gray-400 pt-0.5 border-t border-gray-700">
                       Total: R$ {calcularValorTotal().toFixed(2)}
                     </div>
+                    {calcularValorTotal() === 0 && (
+                      <div className="mt-1 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-amber-400">
+                        ⚠ <strong>Nenhum destes tipos tem preço na Tabela de Serviços</strong>,
+                        então o valor não foi calculado sozinho. Digite o valor aqui em cima
+                        ou cadastre o preço na Tabela.
+                        <div className="mt-1 text-amber-300/90">
+                          Se o serviço for concluído sem valor, o técnico <strong>não recebe
+                          comissão</strong> — não há valor sobre o que calcular a %.
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
