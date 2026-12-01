@@ -311,6 +311,16 @@ export default function ServicosPage() {
       // e adicionar outro servico (ex: "Ver defeito + Limpeza 9k"), gera tudo normal.
       const isVerDefeito = isApenasTiposIgnorados(servicoSnapshot.tipo_servico);
 
+      // Em que passo estamos. Quando a conclusao quebra no meio, o unico
+      // vestigio hoje e um toast vermelho que some — e quem conclui e o
+      // tecnico, no campo, que raramente relata. Sem saber o passo, o que
+      // sobra e adivinhar pela tela depois (ja levou a diagnostico errado).
+      //
+      // So os passos que NAO tratam o proprio erro chegam ao catch de fora:
+      // concluir o servico, criar o atendimento e o fechamento. Comissao e
+      // cobranca tem catch proprio e avisam com as palavras deles.
+      let passoAtual = 'concluir o serviço';
+
       // Decidido ANTES do update por causa da trava logo abaixo.
       // Serviço executado pelo próprio ADM: cobra o cliente normalmente
       // (Passo 4 cria o PagamentoCliente), mas NÃO gera comissão.
@@ -425,6 +435,7 @@ export default function ServicosPage() {
       if (clientesPromise) clientesPromise.catch(() => {});
 
       // ===== PASSO 2: Criar Atendimento (BLOQUEANTE com retry) =====
+      passoAtual = 'criar o atendimento';
       toast.info('⏳ Criando atendimento...', { id: 'conclusao-progresso', duration: 30000 });
       const historicoStatus = await base44.entities.AlteracaoStatus
         .filter({ servico_id: servicoSnapshot.id }, 'data_alteracao').catch(() => []);
@@ -680,8 +691,15 @@ export default function ServicosPage() {
         }
       }
 
+      // Passos 3 e 4 tratam o proprio erro e nao sobem para o catch de fora;
+      // dali em diante o que pode estourar e o fechamento da conclusao.
+      passoAtual = 'finalizar a conclusão';
+
       // ===== PASSO 5: Atualizar Preventiva do Cliente (BLOQUEANTE) =====
       if (!servicoSnapshot.sem_registro_cliente) {
+        // Sem marcar o passo aqui de proposito: o Passo 5 tem try/catch
+        // proprio e nunca chega ao catch de fora, entao a marca nunca seria
+        // lida — so daria a impressao de que a falha veio daqui.
         toast.info('⏳ Atualizando preventiva...', { id: 'conclusao-progresso', duration: 30000 });
         try {
           // Download ja adiantado la em cima; aqui so colhe o resultado.
@@ -790,12 +808,45 @@ export default function ServicosPage() {
 
     } catch (error) {
       toast.dismiss('conclusao-progresso');
-      console.error('Erro ao concluir serviço:', error);
+      console.error('Erro ao concluir serviço no passo:', passoAtual, error);
       // O serviço já foi concluído no Passo 1 mesmo que algo depois falhe —
       // a lista precisa mostrar isso. Era o papel da invalidação que ficava
       // no meio do caminho.
       queryClient.invalidateQueries({ queryKey: ['servicos'] });
-      toast.error(`⚠️ Falha ao concluir: ${error?.message || 'tente novamente'}. Use o botão "Verificar faltantes" em Pagamentos.`, { duration: 12000 });
+
+      const motivo = error?.message || 'erro desconhecido';
+      toast.error(
+        `⚠️ Falha ao ${passoAtual}: ${motivo}. O serviço foi concluído, mas pode ` +
+        `ter ficado sem cobrança e sem comissão. Use "Verificar faltantes" em ` +
+        `Pagamentos e "Comissões faltantes" em Financeiro.`,
+        { duration: 16000 }
+      );
+
+      // REGISTRO PERMANENTE. Quem conclui e o tecnico, no campo: o toast
+      // some e ninguem fica sabendo em que passo quebrou. Sem isso, a unica
+      // pista depois e o estado da tela — que ja induziu a diagnostico
+      // errado mais de uma vez. Aqui fica gravado o passo e o motivo.
+      try {
+        const admins = (usuarios || []).filter(u => u?.role === 'admin' && u?.email);
+        await Promise.all(admins.map(adm =>
+          base44.entities.Notificacao.create({
+            usuario_email: adm.email,
+            titulo: '⚠️ Conclusão falhou no meio',
+            mensagem:
+              `Serviço de "${servicoSnapshot.tipo_servico || 'tipo nao informado'}" para ` +
+              `${servicoSnapshot.cliente_nome || 'cliente'} foi concluído, mas falhou ao ` +
+              `${passoAtual}. Motivo: ${motivo}. Confira "Verificar faltantes" em ` +
+              `Pagamentos e "Comissões faltantes" em Financeiro.`,
+            tipo: 'pagamento_agendado',
+            atendimento_id: servicoSnapshot.id,
+            cliente_nome: servicoSnapshot.cliente_nome || '',
+            lida: false,
+          })
+        ));
+        queryClient.invalidateQueries({ queryKey: ['notificacoes'] });
+      } catch (errNotif) {
+        console.error('[conclusao] falha ao registrar o erro para os ADMs:', errNotif);
+      }
     } finally {
       // Libera lock sempre — sucesso, falha ou exception inesperada.
       isConcluindoRef.current = false;
