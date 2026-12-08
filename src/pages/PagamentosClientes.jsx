@@ -23,6 +23,7 @@ import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isWithinInter
 import { ptBR } from 'date-fns/locale';
 import { parseHistoricoData, toLocalDateSafe } from '@/lib/dateUtils';
 import { isApenasTiposIgnorados } from '@/lib/utils/tipoServico';
+import { detectarComissoesFaltantes, lancarComissaoDoServico } from '@/lib/comissoesFaltantes';
 import { isValorPlaceholder, grupoTemPlaceholder } from '@/lib/placeholderPreco';
 import { matchClienteSearch, chaveIdentidadeCliente } from '@/lib/utils/buscaCliente';
 import CompromissoClientePDF from '@/components/financeiro/CompromissoClientePDF';
@@ -2240,10 +2241,61 @@ function PagamentosClientesContent() {
         falhas++;
       }
     }
+    // ===== Comissoes dos tecnicos =====
+    //
+    // Estes servicos ficaram orfaos porque a conclusao quebrou no meio — e
+    // quando ela quebra antes do Passo 3, o tecnico fica sem comissao junto
+    // com a cobranca. Criar so a cobranca aqui resolvia metade do estrago e
+    // deixava o tecnico sem receber, que foi o caso do Alef.
+    //
+    // Usa a MESMA deteccao e a MESMA gravacao do botao "Comissoes faltantes",
+    // para o valor nao depender de por qual tela o ADM passou.
+    let comissoesCriadas = 0;
+    try {
+      const [tecFins, usuarios, tipos, lancs, pagsAgora] = await Promise.all([
+        listAll('TecnicoFinanceiro'),
+        listAll('User').catch(() => []),
+        listAll('TipoServicoValor').catch(() => []),
+        listAll('LancamentoFinanceiro'),
+        listAll('PagamentoCliente').catch(() => []),
+      ]);
+      const faltantes = detectarComissoesFaltantes({
+        servicos: lista,
+        lancamentos: lancs,
+        pagamentos: pagsAgora,
+        tecFins, usuarios, tipos,
+        diasJanela: 3650,
+        // Sem carencia: o ADM acabou de pedir a sincronizacao destes
+        // servicos, entao nao ha conclusao "em andamento" para esperar.
+        carenciaMinutos: 0,
+      });
+      for (const item of faltantes) {
+        try {
+          const r = await lancarComissaoDoServico({
+            servico: item.servico,
+            comissao: item.comissao,
+            destinos: item.destinos,
+            valorBase: item.valorBase,
+            usuarioEmail: user?.email || '',
+            observacao: 'Comissao lancada junto com a sincronizacao da cobranca faltante.',
+          });
+          comissoesCriadas += r.criados;
+        } catch (errCom) {
+          console.error('[sync-orfaos] comissao falhou no servico', item.servico.id, errCom);
+        }
+      }
+    } catch (errCom) {
+      console.error('[sync-orfaos] nao consegui lancar comissoes:', errCom);
+    }
+
     setDiagSincronizando(false);
     queryClient.invalidateQueries({ queryKey: ['pagamentos-clientes'] });
     queryClient.invalidateQueries({ queryKey: ['atendimentos-pag'] });
     queryClient.invalidateQueries({ queryKey: ['servicos-concluidos-pag'] });
+    queryClient.invalidateQueries({ queryKey: ['lancamentos'] });
+    queryClient.invalidateQueries({ queryKey: ['lancamentosFinanceiros'] });
+    queryClient.invalidateQueries({ queryKey: ['tecnicos'] });
+    queryClient.invalidateQueries({ queryKey: ['minhasComissoes'] });
     // Remove ids notificados (foram resolvidos) — assim se sumirem de novo
     // no futuro, geram nova notificacao
     try {
@@ -2252,6 +2304,7 @@ function PagamentosClientesContent() {
       localStorage.setItem('pag_alertas_notificados', JSON.stringify([...notif]));
     } catch {}
     if (criados > 0) toast.success(`✓ ${criados} pagamento(s) criado(s)`);
+    if (comissoesCriadas > 0) toast.success(`💰 ${comissoesCriadas} comissão(ões) lançada(s) aos técnicos`);
     if (falhas > 0) toast.error(`⚠ ${falhas} falha(s) — recarregue para retentar`);
     setDiagModalOpen(false);
   };
@@ -3708,7 +3761,9 @@ function PagamentosClientesContent() {
             ) : (
               <>
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm text-amber-900">
-                  <strong>{servicosOrfaos.length} serviço(s) faltando</strong> — clique em "Sincronizar todos" para criar os PagamentoCliente em massa.
+                  <strong>{servicosOrfaos.length} serviço(s) faltando</strong> — "Sincronizar todos" cria a cobrança
+                  do cliente <strong>e lança a comissão dos técnicos</strong> que ficou faltando.
+                  A coluna Comissões mostra quantas já existem hoje: as que estão em 0 serão lançadas.
                 </div>
                 <div className="overflow-x-auto border border-gray-200 rounded-lg">
                   <table className="w-full text-xs">

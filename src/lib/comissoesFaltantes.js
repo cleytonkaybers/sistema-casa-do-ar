@@ -1,3 +1,4 @@
+import { base44 } from '@/api/base44Client';
 import { calcularComissaoSync, percentualDoTecnico } from '@/lib/comissao';
 import {
   filtrarTecnicosParaComissao,
@@ -91,6 +92,70 @@ export function detectarComissoesFaltantes({
 
   achados.sort((a, b) => b.quando - a.quando);
   return achados;
+}
+
+// Lanca a comissao de UM servico que ficou sem nenhuma.
+//
+// Mora aqui para o modal de Comissoes Faltantes e o Sincronizar de
+// Pagamentos de Clientes gravarem do MESMO jeito. Duas copias disso
+// divergiriam, e divergir aqui significa tecnico recebendo valor diferente
+// dependendo de por qual tela o ADM passou.
+//
+// Devolve { criados, jaTinha }. Lanca erro se nao conseguir conferir antes.
+export async function lancarComissaoDoServico({
+  servico, comissao, destinos, valorBase, usuarioEmail, observacao,
+}) {
+  // Rele AGORA: entre a varredura e o clique a comissao pode ter sido
+  // gerada (outra aba, workflow do Base44). Sem esta conferencia o tecnico
+  // receberia duas vezes pelo mesmo servico.
+  const jaExistem = await base44.entities.LancamentoFinanceiro
+    .filter({ servico_id: servico.id })
+    .catch(() => null);
+  if (jaExistem === null) throw new Error('nao consegui conferir os lancamentos existentes');
+  if (jaExistem.length > 0) return { criados: 0, jaTinha: true };
+
+  const agora = new Date().toISOString();
+  let criados = 0;
+
+  for (const d of destinos) {
+    await base44.entities.LancamentoFinanceiro.create({
+      servico_id: servico.id,
+      equipe_id: servico.equipe_id,
+      equipe_nome: servico.equipe_nome || '',
+      tecnico_id: d.tec.tecnico_id,
+      tecnico_nome: d.tec.tecnico_nome,
+      cliente_nome: servico.cliente_nome,
+      tipo_servico: servico.tipo_servico,
+      valor_total_servico: valorBase,
+      percentual_equipe: comissao.percentual_equipe,
+      valor_comissao_equipe: comissao.valor_comissao_equipe,
+      percentual_tecnico: d.perc,
+      valor_comissao_tecnico: d.valor,
+      status: 'pendente',
+      data_geracao: agora,
+      usuario_geracao: usuarioEmail || '',
+      observacoes: observacao || 'Comissao recuperada — o servico estava concluido sem lancamento.',
+    });
+
+    // Rele o saldo do tecnico a cada lancamento: o mesmo tecnico aparece em
+    // varios servicos da mesma leva, e somar sobre uma copia velha perderia
+    // os anteriores.
+    const regs = await base44.entities.TecnicoFinanceiro
+      .filter({ tecnico_id: d.tec.tecnico_id })
+      .catch(() => []);
+    if (regs && regs.length > 0) {
+      const tr = regs[0];
+      await base44.entities.TecnicoFinanceiro.update(tr.id, {
+        credito_pendente: (tr.credito_pendente || 0) + d.valor,
+        total_ganho: (tr.total_ganho || 0) + d.valor,
+        data_ultima_atualizacao: agora,
+      });
+    }
+    criados++;
+  }
+
+  await base44.entities.Servico.update(servico.id, { comissao_gerada: true });
+  return { criados, jaTinha: false };
 }
 
 export function dataConclusaoServico(s) {

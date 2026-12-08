@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
-import { detectarComissoesFaltantes } from '@/lib/comissoesFaltantes';
+import { detectarComissoesFaltantes, lancarComissaoDoServico } from '@/lib/comissoesFaltantes';
 
 // Tela do botão "🔍 Comissões faltantes". A regra de o que conta como
 // faltante mora em @/lib/comissoesFaltantes (pura, com teste próprio);
@@ -65,56 +65,11 @@ export default function ComissoesFaltantesModal({ open, onOpenChange, onGerou })
         const { servico, comissao, destinos, valorBase } = itens[i];
         setProgresso(`${i + 1} de ${itens.length} — ${servico.cliente_nome || 'sem cliente'}`);
         try {
-          // Relê AGORA: entre a varredura e o clique, a comissão pode ter sido
-          // gerada (outra aba, workflow do Base44). Sem esta conferência o
-          // técnico receberia duas vezes pelo mesmo serviço.
-          const jaExistem = await base44.entities.LancamentoFinanceiro
-            .filter({ servico_id: servico.id })
-            .catch(() => null);
-          if (jaExistem === null) throw new Error('não consegui conferir os lançamentos');
-          if (jaExistem.length > 0) continue;
-
-          const agora = new Date().toISOString();
-          for (const d of destinos) {
-            await base44.entities.LancamentoFinanceiro.create({
-              servico_id: servico.id,
-              equipe_id: servico.equipe_id,
-              equipe_nome: servico.equipe_nome || '',
-              tecnico_id: d.tec.tecnico_id,
-              tecnico_nome: d.tec.tecnico_nome,
-              cliente_nome: servico.cliente_nome,
-              tipo_servico: servico.tipo_servico,
-              // A MESMA base que apareceu na tela. Usar servico.valor aqui
-              // gravaria zero quando o preço veio da cobrança do cliente.
-              valor_total_servico: valorBase,
-              percentual_equipe: comissao.percentual_equipe,
-              valor_comissao_equipe: comissao.valor_comissao_equipe,
-              percentual_tecnico: d.perc,
-              valor_comissao_tecnico: d.valor,
-              status: 'pendente',
-              data_geracao: agora,
-              usuario_geracao: user?.email || '',
-              observacoes: 'Comissão recuperada — o serviço estava concluído sem lançamento.',
-            });
-
-            // Relê o saldo do técnico a cada lançamento: o mesmo técnico pode
-            // aparecer em vários serviços desta mesma leva, e somar em cima de
-            // uma cópia velha perderia os anteriores.
-            const regs = await base44.entities.TecnicoFinanceiro
-              .filter({ tecnico_id: d.tec.tecnico_id })
-              .catch(() => []);
-            if (regs && regs.length > 0) {
-              const tr = regs[0];
-              await base44.entities.TecnicoFinanceiro.update(tr.id, {
-                credito_pendente: (tr.credito_pendente || 0) + d.valor,
-                total_ganho: (tr.total_ganho || 0) + d.valor,
-                data_ultima_atualizacao: agora,
-              });
-            }
-            criados++;
-          }
-
-          await base44.entities.Servico.update(servico.id, { comissao_gerada: true });
+          const r = await lancarComissaoDoServico({
+            servico, comissao, destinos, valorBase,
+            usuarioEmail: user?.email || '',
+          });
+          criados += r.criados;
         } catch (err) {
           falhas++;
           console.error('[comissoes-faltantes] falhou no serviço', servico.id, err);
