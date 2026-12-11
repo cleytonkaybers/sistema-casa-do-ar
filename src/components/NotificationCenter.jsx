@@ -4,6 +4,8 @@ import { useAuth } from '@/lib/AuthContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bell, X, CheckCircle2, Loader2, DollarSign } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
+import { filterAll } from '@/lib/utils/listAll';
 
 export default function NotificationCenter() {
   const [open, setOpen] = useState(false);
@@ -20,10 +22,16 @@ export default function NotificationCenter() {
     refetchInterval: 30000
   });
 
+  // Sem onError estas duas falhavam caladas: o usuario clicava, nada
+  // acontecia e nada explicava por que.
   const markAsReadMutation = useMutation({
     mutationFn: (id) => base44.entities.Notificacao.update(id, { lida: true }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notificacoes'] });
+    },
+    onError: (err) => {
+      console.error('[notificacoes] falha ao marcar como lida:', err);
+      toast.error('Não consegui marcar como lida. Tente de novo.');
     }
   });
 
@@ -31,15 +39,83 @@ export default function NotificationCenter() {
     mutationFn: (id) => base44.entities.Notificacao.delete(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notificacoes'] });
+    },
+    onError: (err) => {
+      console.error('[notificacoes] falha ao remover:', err);
+      toast.error('Não consegui remover essa notificação. Tente de novo.');
     }
   });
 
-  const clearAllMutation = useMutation({
-    mutationFn: () => Promise.all(notificacoes.map((n) => base44.entities.Notificacao.delete(n.id))),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['notificacoes'] });
+  // "Limpar todas" apagava so o que estava carregado (a lista traz 50) e usava
+  // Promise.all SEM tratar erro. Com milhares de notificacoes acumuladas:
+  //
+  //  1. apagava 50, as 50 seguintes entravam no lugar, e a tela parecia igual;
+  //  2. se UMA exclusao falhasse, o Promise.all abortava, o onSuccess nao
+  //     rodava, e nao havia onError — nada era recarregado e nada era avisado.
+  //     O botao voltava ao normal como se nada tivesse acontecido.
+  //
+  // Agora: busca TODAS as do usuario (paginando), apaga em lotes pequenos e
+  // em sequencia (50 exclusoes simultaneas convidam o servidor a recusar),
+  // tolera falha individual com allSettled, mostra progresso e diz o que
+  // aconteceu no fim.
+  const [limpando, setLimpando] = useState(null);
+
+  const limparTodas = async () => {
+    if (!currentUser?.email || limpando) return;
+
+    let todas = [];
+    try {
+      todas = await filterAll('Notificacao', { usuario_email: currentUser.email });
+    } catch (err) {
+      console.error('[notificacoes] falha ao listar para limpar:', err);
+      toast.error('Não consegui carregar suas notificações agora. Tente de novo.');
+      return;
     }
-  });
+
+    if (todas.length === 0) {
+      queryClient.invalidateQueries({ queryKey: ['notificacoes'] });
+      return;
+    }
+
+    // A lista mostra 50; o total costuma ser MUITO maior. Avisa antes, para
+    // o numero nao ser surpresa e para ele saber que vai demorar.
+    if (todas.length > 50) {
+      const segue = window.confirm(
+        `Limpar ${todas.length} notificações suas?\n\n` +
+        `A lista mostra só as 50 mais recentes, mas existem ${todas.length} no total.\n` +
+        `Isso pode levar alguns minutos. Não feche a página durante a limpeza.`
+      );
+      if (!segue) return;
+    }
+
+    setLimpando({ feitas: 0, total: todas.length });
+    let ok = 0;
+    let falhas = 0;
+    const LOTE = 10;
+    for (let i = 0; i < todas.length; i += LOTE) {
+      const lote = todas.slice(i, i + LOTE);
+      const r = await Promise.allSettled(
+        lote.map((n) => base44.entities.Notificacao.delete(n.id))
+      );
+      ok += r.filter((x) => x.status === 'fulfilled').length;
+      falhas += r.filter((x) => x.status === 'rejected').length;
+      setLimpando({ feitas: ok + falhas, total: todas.length });
+    }
+
+    setLimpando(null);
+    // Recarrega SEMPRE, com ou sem falha: antes, um erro deixava a tela
+    // mostrando o que ja tinha sido apagado.
+    queryClient.invalidateQueries({ queryKey: ['notificacoes'] });
+    if (falhas === 0) {
+      toast.success(`${ok} notificação(ões) limpa(s).`);
+    } else {
+      toast.error(
+        `${ok} limpa(s), ${falhas} não deram certo. Clique em "Limpar todas" ` +
+        `de novo para tentar o que sobrou.`,
+        { duration: 10000 }
+      );
+    }
+  };
 
   const notificacoesNaoLidas = notificacoes.filter((n) => !n.lida);
 
@@ -70,11 +146,13 @@ export default function NotificationCenter() {
             <div className="flex items-center gap-2">
               {notificacoes.length > 0 && (
                 <button
-                  onClick={() => clearAllMutation.mutate()}
-                  disabled={clearAllMutation.isPending}
+                  onClick={limparTodas}
+                  disabled={!!limpando}
                   className="text-xs text-white/80 hover:text-white font-medium px-2 py-1 rounded-md hover:bg-white/20 transition-colors disabled:opacity-50"
                 >
-                  {clearAllMutation.isPending ? 'Limpando...' : 'Limpar todas'}
+                  {limpando
+                    ? `Limpando ${limpando.feitas}/${limpando.total}...`
+                    : 'Limpar todas'}
                 </button>
               )}
               <button
