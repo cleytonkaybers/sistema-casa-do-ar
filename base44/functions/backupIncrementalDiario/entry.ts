@@ -33,6 +33,20 @@ const ENTIDADES: [string, string][] = [
   ['Notificacao', 'notificacoes'],
   ['PreferenciaNotificacao', 'preferenciasNotif'],
   ['LogAuditoria', 'logsAuditoria'],
+  // Usuarios: a Central de Backup CONTA esta tabela na Visao Geral, mas ela
+  // nunca entrava no backup automatico — so num export manual. E onde moram
+  // equipe, forma de pagamento, percentual proprio de comissao, permissoes e
+  // dados de PIX de cada tecnico. Perder isso significa reconfigurar todo
+  // mundo a mao, adivinhando os percentuais.
+  //
+  // Vai como REFERENCIA: a restauracao nao recria usuario (ENTIDADES_SOMENTE_LEITURA
+  // na Central de Backup), porque conta de acesso nao se recria por import.
+  // Mesmo assim e o que permite reconfigurar com os valores certos em vez de
+  // chutar. Mesma chave da tela ("usuarios"), para o arquivo bater com ela.
+  //
+  // Cada entidade tem try/catch proprio no laco abaixo: se esta falhar, vem
+  // vazia e o resto do backup continua igual.
+  ['User', 'usuarios'],
 ];
 
 async function getOrCreateFolder(accessToken: string): Promise<string> {
